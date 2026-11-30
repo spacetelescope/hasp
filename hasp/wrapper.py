@@ -567,7 +567,7 @@ class HASP_CCDSegmentList(CCDSegmentList, HASP_SegmentList):
 
 
 def main(indir, outdir, clobber=False, threshold=-50, snrmax=20, no_keyword_filtering=False, cross_program=False,
-         grating_table=None, target_name=None):
+         grating_table=None, target_name=None, rejected=False):
     # Find out which unique modes are present
     # For single visit products, a unique mode is
     # (target, instrument, grating, detector, visit)
@@ -587,6 +587,7 @@ def main(indir, outdir, clobber=False, threshold=-50, snrmax=20, no_keyword_filt
         fg = open(grating_table)
         grating_priorities = json.load(fg)
         fg.close()
+    rejected_list = defaultdict(list)
     uniqmodes = []
     uniqvisitmodes = []
     uniqproposalmodes = []
@@ -605,7 +606,7 @@ def main(indir, outdir, clobber=False, threshold=-50, snrmax=20, no_keyword_filt
         keyword_filters = ['PRISM']
     else:
         keyword_filters = PREFILTERS
-    spec1d = prefilter(spec1d, filters=keyword_filters)
+    spec1d, rejected_list = prefilter(spec1d, filters=keyword_filters, rejected_list=rejected_list)
 #
 # Create the list of modes
     lifetime_positions = []
@@ -666,7 +667,7 @@ def main(indir, outdir, clobber=False, threshold=-50, snrmax=20, no_keyword_filt
         _, _ = create_cross_program_products('cross-program', uniqmodes,singletargetdict,
                                              indir,snrmax, threshold, outdir, clobber,
                                              keyword_filters, write_products=True,
-                                             target_name=target_name)
+                                             target_name=target_name, rejected_list=rejected_list)
         print("Creating these single grating products that will be used in the abutted products")
         print("Mode              Detector")
         print("--------------------------")
@@ -676,7 +677,8 @@ def main(indir, outdir, clobber=False, threshold=-50, snrmax=20, no_keyword_filt
                                                                  snrmax, threshold, outdir, clobber,
                                                                  keyword_filters,
                                                                  write_products=False,
-                                                                 target_name=target_name)
+                                                                 target_name=target_name,
+                                                                 rejected_list=rejected_list)
         if len(productlist) == 0:
             print("No products to abut for this target")
             return
@@ -690,13 +692,22 @@ def main(indir, outdir, clobber=False, threshold=-50, snrmax=20, no_keyword_filt
 
     else:
         create_products('visit', visitlist, visitdict, indir, snrmax, threshold, outdir,
-                        clobber, keyword_filters, grating_priorities)
+                        clobber, keyword_filters, grating_priorities, rejected_list)
         create_products('proposal', proposallist, proposaldict, indir, snrmax, threshold,
-                        outdir, clobber, keyword_filters, grating_priorities)
+                        outdir, clobber, keyword_filters, grating_priorities, rejected_list)
+
+    if rejected:
+        if os.path.exists(outdir) is False:
+            os.makedirs(outdir)
+        rejected_file = os.path.join(outdir, 'rejected.txt')
+        with open(rejected_file, 'w') as f:
+            for fitsfile in rejected_list.keys():
+                f.write(f"{fitsfile}: {', '.join(rejected_list[fitsfile])}\n")
+        print(f"   Wrote rejected file list to {rejected_file}")
 
 
 def create_products(product_type, product_type_list, product_type_dict, indir, snrmax,
-                    threshold, outdir, clobber, keyword_filters, grating_priorities):
+                    threshold, outdir, clobber, keyword_filters, grating_priorities, rejected_list):
     print(f'Looping over {product_type}s')
     for prod_type in product_type_list:
         print('Processing product {}'.format(prod_type))
@@ -738,7 +749,7 @@ def create_products(product_type, product_type_list, product_type_dict, indir, s
                 files_to_import = product_type_dict[uniqmode]
                 if product_type == 'proposal':
                     if 'MOVINGTARGET' in keyword_filters:
-                        files_to_import = check_for_moving_targets(files_to_import)
+                        files_to_import, rejected_list = check_for_moving_targets(files_to_import, rejected_list)
                 # Flux based filtering loop
                 no_good_data = False
                 while True:
@@ -824,7 +835,8 @@ def create_products(product_type, product_type_list, product_type_dict, indir, s
     return
 
 def create_cross_program_products(product_type, thisprodandtargetspec, product_type_dict, indir, snrmax,
-                                  threshold, outdir, clobber, keyword_filters, write_products=True, target_name=None):
+                                  threshold, outdir, clobber, keyword_filters, write_products=True, target_name=None,
+                                  rejected_list=None):
     # For cross-program products, we need to make single grating products for each distinct Lifetime Position (LP)
     # for COS.  These should have names like hst_cos_targetname_grating_lpnn_cspec.fits.  If there is only 1 LP
     # product for a COS grating, or if the product is for STIS data, the filename should omit the _lpnn part.
@@ -858,7 +870,7 @@ def create_cross_program_products(product_type, thisprodandtargetspec, product_t
     for uniqmode in thisprodandtargetspec:
         files_to_import = product_type_dict[uniqmode]
         if 'MOVINGTARGET' in keyword_filters:
-            files_to_import = check_for_moving_targets(files_to_import)
+            files_to_import, rejected_list = check_for_moving_targets(files_to_import, rejected_list)
         if len(files_to_import) == 0:
             print(f"No files to import, exiting mode {uniqmode}")
             continue
@@ -982,7 +994,7 @@ def cull_files(files_to_cull, file_list):
         if thisfile in file_list:
             file_list.remove(thisfile)
 
-def prefilter(file_list, filters):
+def prefilter(file_list, filters, rejected_list):
     """Pre-filter the input exposure filenames
     Possible filters to apply are:
 
@@ -1012,7 +1024,6 @@ def prefilter(file_list, filters):
     'EXCLUDEWAVE' : Filter exposures with TARGNAME = WAVE (Wavecal exposures)
 
     """
-
     if 'EXPFLAG' in filters:
         goodfiles = []
         for fitsfile in file_list:
@@ -1024,6 +1035,7 @@ def prefilter(file_list, filters):
                 goodfiles.append(fitsfile)
             else:
                 print(f'File {fitsfile} removed from products because EXPFLAG = {value}')
+                rejected_list[fitsfile] += [f"EXPFLAG = {value}"]
         file_list = goodfiles
 
     if 'ZEROEXPTIME' in filters:
@@ -1037,6 +1049,7 @@ def prefilter(file_list, filters):
                 goodfiles.append(fitsfile)
             else:
                 print(f'File {fitsfile} removed from products because EXPTIME = {value}')
+                rejected_list[fitsfile] += [f"EXPTIME = {value}"]
         file_list = goodfiles
 
     if 'PLANNEDVSACTUAL' in filters:
@@ -1049,6 +1062,7 @@ def prefilter(file_list, filters):
                     goodfiles.append(fitsfile)
                 else:
                     print(f'File {fitsfile} removed from products because EXPTIME ({actual}) < 0.8*PLANTIME ({planned})')
+                    rejected_list[fitsfile] += [f"EXPTIME ({actual}) < 0.8*PLANTIME ({planned})"]
             except KeyError:
                 goodfiles.append(fitsfile)
         file_list = goodfiles
@@ -1062,6 +1076,7 @@ def prefilter(file_list, filters):
                     goodfiles.append(fitsfile)
                 else:
                     print(f'File {fitsfile} removed from products because FGSLOCK = {value}')
+                    rejected_list[fitsfile] += [f"FGSLOCK = {value}"]
             except KeyError:
                 goodfiles.append(fitsfile)
         file_list = goodfiles
@@ -1075,6 +1090,7 @@ def prefilter(file_list, filters):
                     goodfiles.append(fitsfile)
                 else:
                     print(f'File {fitsfile} removed from products because POSTARG1 = {value}')
+                    rejected_list[fitsfile] += [f"POSTARG1 = {value}"]
             except KeyError:
                 goodfiles.append(fitsfile)
         file_list = goodfiles
@@ -1093,6 +1109,7 @@ def prefilter(file_list, filters):
                             goodfiles.append(fitsfile)
                         else:
                             print(f'File {fitsfile} removed from products because POSTARG2 = {value} and P1_PURPS != DITHER')
+                            rejected_list[fitsfile] += [f"POSTARG2 = {value} and P1_PURPS != DITHER"]
             except KeyError:
                 goodfiles.append(fitsfile)
         file_list = goodfiles
@@ -1108,6 +1125,7 @@ def prefilter(file_list, filters):
                         goodfiles.append(fitsfile)
                     else:
                         print(f'File {fitsfile} removed from products because PATTERN1 = STIS-PERP-TO-SLIT and P1_FRAME = POS-TARG')
+                        rejected_list[fitsfile] += [f"PATTERN1 = STIS-PERP-TO-SLIT and P1_FRAME = POS-TARG"]
                 else:
                     goodfiles.append(fitsfile)
             except KeyError:
@@ -1123,6 +1141,7 @@ def prefilter(file_list, filters):
                     goodfiles.append(fitsfile)
                 else:
                     print(f'File {fitsfile} removed from products because P1_PURPS = MOSAIC')
+                    rejected_list[fitsfile] += [f"P1_PURPS = MOSAIC"]
             except KeyError:
                 goodfiles.append(fitsfile)
         file_list = goodfiles
@@ -1135,6 +1154,7 @@ def prefilter(file_list, filters):
                 goodfiles.append(fitsfile)
             else:
                 print(f'File {fitsfile} removed from products because OPT_ELEM = {value}')
+                rejected_list[fitsfile] += [f"OPT_ELEM = {value}"]
         file_list = goodfiles
 
     if 'COSBOA' in filters:
@@ -1147,6 +1167,7 @@ def prefilter(file_list, filters):
                     goodfiles.append(fitsfile)
                 else:
                     print(f'File {fitsfile} removed from products because COS APERTURE = BOA')
+                    rejected_list[fitsfile] += [f"COS APERTURE = BOA"]
             else:
                 goodfiles.append(fitsfile)
         file_list = goodfiles
@@ -1158,13 +1179,14 @@ def prefilter(file_list, filters):
             if target_name != 'WAVE':
                 goodfiles.append(fitsfile)
             else:
-                print(f"File {fitsfile} removed from peoducts because TARGNAME = WAVE")
+                print(f"File {fitsfile} removed from products because TARGNAME = WAVE")
+                rejected_list[fitsfile] += [f"TARGNAME = WAVE"]
         file_list = goodfiles
 
-    return goodfiles
+    return goodfiles, rejected_list
 
 
-def check_for_moving_targets(files_to_import):
+def check_for_moving_targets(files_to_import, rejected_list):
     """Program level products are not made for moving targets
 
     This function removes files with moving targets from the list of input files and returns
@@ -1177,6 +1199,9 @@ def check_for_moving_targets(files_to_import):
 
     files_to_import : list
         List of files to search for moving targets
+
+    rejected_list : list
+        List of rejected files with reasons
 
     Returns
     -------
@@ -1195,11 +1220,12 @@ def check_for_moving_targets(files_to_import):
         else:
             targname = prihdr['TARGNAME']
             print(f'File {fitsfile} removed from program products because {targname} is a moving target')
+            rejected_list[fitsfile] += [f"{targname} is a moving target"]
         f1.close()
     ngood = len(not_moving)
     if ngood != 0 and ngood != len(files_to_import):
         print('Some (but not all) files with this target name have MTFLAG="T"')
-    return not_moving
+    return not_moving, rejected_list
 
 
 def create_output_file_name(prod, producttype, level):
@@ -1286,10 +1312,14 @@ def call_main():
     parser.add_argument("-n", "--target_name",
                         default=None,
                         help="Target name (cross-program products only) [use directory name]")
+    parser.add_argument("-r", "--rejected",
+                        default=False,
+                        action="store_true",
+                        help="Record rejected datasets in text file 'rejected.txt'")
     args = parser.parse_args()
 
     main(args.indir, args.outdir, args.clobber, args.threshold, args.snrmax, args.no_keyword_filtering,
-         args.cross_program, args.grating_table, args.target_name)
+         args.cross_program, args.grating_table, args.target_name, args.rejected)
 
 
 if __name__ == '__main__':
